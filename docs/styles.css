@@ -86,17 +86,26 @@ main { padding: 0 15px 28px; flex: 1; }
 .carbs { --macro-ink: #594193; --macro-tint: #e8e2f4; --macro-line: #805cd0; }
 .fat { --macro-ink: #70478a; --macro-tint: #f0e2f3; --macro-line: #a36db8; }
 
-.water-card {
+.water-card, .milk-card {
   margin: 0 0 22px;
   padding: 13px 13px 11px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #eef5f2;
 }
-.water-card .section-heading strong { color: var(--pine); font-size: 1.13rem; }
+.water-card .section-heading strong, .milk-card .section-heading strong { color: var(--pine); font-size: 1.13rem; }
 .water-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
 .water-actions .secondary { background: #fffefa; color: var(--pine); }
-.water-card .text-button { margin: 1px 0 -5px; padding-inline: 2px; font-size: .85rem; }
+.water-card .text-button, .milk-card .text-button { margin: 1px 0 -5px; padding-inline: 2px; font-size: .85rem; }
+
+.milk-card { background: #f4eff8; }
+.milk-energy { font-size: .9rem; color: var(--muted); margin: 2px 0 10px; }
+.milk-card .helper { margin: 6px 0 0; }
+#milk-form { display: flex; gap: 8px; align-items: end; }
+#milk-form .field { flex: 1; margin: 0; }
+#milk-form .primary { flex-shrink: 0; }
+.milk-settings { align-items: baseline; }
+.calorie-adjustment { margin-top: 7px; color: #edf5ea; font-size: .82rem; }
 
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
 .section-heading h1, .section-heading h2 { font-size: 1.36rem; font-weight: 800; }

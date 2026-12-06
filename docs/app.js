@@ -8,6 +8,7 @@ const dialog = $('#dialog');
 const body = $('#dialog-body');
 const journalKey = 'daily-plate-v1';
 const waterAmounts = [8, 16, 32];
+const milkKcalPerOunce = 20;
 const meals = ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
 const modes = [['search', 'Search'], ['drive', 'Drive-through'], ['barcode', 'Barcode'], ['manual', 'Manual']];
 const paths = {
@@ -83,7 +84,11 @@ function normalizeState(data) {
   if (!Array.isArray(water) || water.some(entry => !entry || !isDay(entry.date) || !waterAmounts.includes(entry.ounces))) {
     throw new Error('The backup contains an invalid water entry.');
   }
-  return { version: 1, entries, targets: validValues(data.targets), water };
+  const milk = data.milk === undefined ? [] : data.milk;
+  if (!Array.isArray(milk) || milk.some(entry => !entry || !isDay(entry.date) || !isMilkVolume(entry.ounces))) {
+    throw new Error('The backup contains an invalid pumped milk entry.');
+  }
+  return { version: 1, entries, targets: validValues(data.targets), water, milk, adjustForMilk: data.adjustForMilk === true };
 }
 
 function uniqueId() {
@@ -97,7 +102,7 @@ function initialState() {
   } catch {
     queueMicrotask(() => notify('Saved data could not be read.'));
   }
-  return { version: 1, entries: [], targets: {}, water: [] };
+  return { version: 1, entries: [], targets: {}, water: [], milk: [], adjustForMilk: false };
 }
 
 let state = initialState();
@@ -219,9 +224,61 @@ function undoWater() {
   }
 }
 
+function isMilkVolume(ounces) {
+  return Number.isFinite(ounces) && ounces >= 0.01 && ounces <= 100;
+}
+
+function pumpedMilkForDay() {
+  const entries = state.milk.filter(entry => entry.date === selectedDay);
+  const ounces = entries.reduce((sum, entry) => sum + entry.ounces, 0);
+  return { ounces, calories: Math.round(ounces * milkKcalPerOunce), count: entries.length };
+}
+
+function adjustedCalorieTarget(milkCalories) {
+  const baseTarget = state.targets.calories;
+  return state.adjustForMilk && baseTarget > 0 ? baseTarget + milkCalories : baseTarget;
+}
+
+function milkCard(milk) {
+  return `<section class="milk-card" aria-labelledby="milk-title">
+    <div class="section-heading"><h2 id="milk-title">Pumped milk</h2><strong>${esc(fmt(milk.ounces))} fl oz</strong></div>
+    <p class="milk-energy">${milk.count ? 'About ' + esc(fmt(milk.calories)) + ' kcal in pumped milk' : 'Log a pumping session to estimate milk energy.'}</p>
+    <form id="milk-form">
+      <label class="field">
+        <span>Amount pumped (fl oz)</span>
+        <input name="ounces" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" placeholder="e.g. 4.5" required>
+      </label>
+      <button class="primary">Add milk</button>
+    </form>
+    ${milk.count ? '<button class="text-button" data-undo-milk>Undo last milk entry</button>' : ''}
+    <p class="helper">Estimate uses about ${milkKcalPerOunce} kcal per fl oz and reflects pumped milk only.</p>
+  </section>`;
+}
+
+function logMilk(ounces) {
+  if (!isMilkVolume(ounces)) return;
+  const milk = [...state.milk, { date: selectedDay, ounces }];
+  if (save({ ...state, milk })) {
+    notify(`Logged ${fmt(ounces)} fl oz of pumped milk.`);
+    main.querySelector('#milk-form button')?.focus();
+  }
+}
+
+function undoMilk() {
+  const index = state.milk.findLastIndex(entry => entry.date === selectedDay);
+  if (index < 0) return;
+  const milk = state.milk.filter((entry, entryIndex) => entryIndex !== index);
+  if (save({ ...state, milk })) {
+    notify('Removed the last milk entry.');
+    (main.querySelector('[data-undo-milk]') ?? main.querySelector('#milk-form button'))?.focus();
+  }
+}
+
 function todayScreen(entries) {
   const calories = total(entries, 'calories');
-  const target = state.targets.calories;
+  const milk = pumpedMilkForDay();
+  const target = adjustedCalorieTarget(milk.calories);
+  const addedCalories = target > 0 ? target - state.targets.calories : 0;
   return `${dateBar()}
     <section class="calorie-card">
       <h1>Calories</h1>
@@ -230,9 +287,11 @@ function todayScreen(entries) {
       <div class="calorie-caption"><span>${target > 0 ? 'of ' + esc(fmt(target)) + ' kcal target' : 'Logged intake'}
         ${calories.count < entries.length ? ' · Incomplete' : ''}</span>
         <button class="calorie-info" data-info aria-label="About calorie totals">${icon('info')}</button></div>
+      ${addedCalories > 0 ? `<p class="calorie-adjustment">Includes +${esc(fmt(addedCalories))} kcal for pumped milk</p>` : ''}
     </section>
     ${macroCards(entries)}
     ${waterCard()}
+    ${milkCard(milk)}
     <section class="journal">
       <div class="section-heading"><h2>Food journal</h2><span>${entries.length} ${entries.length === 1 ? 'item' : 'items'}</span></div>
       ${meals.map((name, index) => mealSection(name, index, entries.filter(entry => entry.meal === name))).join('')}
@@ -274,7 +333,7 @@ function nutrientScreen(entries) {
       <div class="nutrient-head"><span>Nutrient</span><span>Intake</span></div>
       ${rows.filter(([key]) => nutrientFilter === 'all' || total(entries, key).count > 0).map(([key, label, unit]) => {
         const { value, count } = total(entries, key);
-        const target = state.targets[key];
+        const target = key === 'calories' ? adjustedCalorieTarget(pumpedMilkForDay().calories) : state.targets[key];
         return `<div class="nutrient-row"><div class="nutrient-line"><strong>${label}</strong>
           <span>${entries.length ? shown(value, unit) : '—'}${target > 0 ? ' / ' + shown(target, unit) : ''}</span></div>
           ${target > 0 ? progress(value, target) : ''}
@@ -536,6 +595,9 @@ function showSettings() {
     <h3>Daily targets</h3><p class="helper">Enter your own targets if you’d like to see progress.</p>
     <div class="field-grid">${nutrients.slice(0, 4).map(item => nutrientField(item, state.targets)).join('')}</div>
     <details class="extra-fields"><summary>More targets</summary><div class="field-grid">${nutrients.slice(4).map(item => nutrientField(item, state.targets)).join('')}</div></details>
+    <label class="checkbox milk-settings"><input type="checkbox" name="adjustForMilk" ${state.adjustForMilk ? 'checked' : ''}>
+      <span>Add the pumped milk estimate to my calorie target</span></label>
+    <p class="helper">Use a base target before any breastfeeding adjustment. Calorie needs vary.</p>
     <button class="primary full">Save targets</button>
     </form><section class="data-tools"><h3>Your data</h3><p class="helper">Your journal is saved in this browser. Export a backup before clearing browser data or switching devices.</p>
     <div class="data-actions"><button class="secondary" data-export>Export backup</button>
@@ -556,8 +618,8 @@ async function importBackup(file) {
   try {
     if (file.size > 5_000_000) throw new Error('Backups must be under 5 MB.');
     const backup = normalizeState(JSON.parse(await file.text()));
-    if (state.entries.length || state.water.length || Object.keys(state.targets).length) {
-      if (!confirm('Replace the current food journal, water log, and targets with this backup?')) return;
+    if (state.entries.length || state.water.length || state.milk.length || state.adjustForMilk || Object.keys(state.targets).length) {
+      if (!confirm('Replace the current food, water, pumped milk, and target data with this backup?')) return;
     }
     if (!save(backup)) throw new Error('The backup could not be saved in this browser.');
     closeDialog();
@@ -609,6 +671,8 @@ main.addEventListener('click', event => {
     logWater(Number(data.water));
   } else if ('undoWater' in data) {
     undoWater();
+  } else if ('undoMilk' in data) {
+    undoMilk();
   } else if (data.meal) {
     if (expanded.has(data.meal)) expanded.delete(data.meal);
     else expanded.add(data.meal);
@@ -625,6 +689,12 @@ main.addEventListener('click', event => {
   } else if ('info' in data) {
     openDialog('Calorie totals', '<p class="helper">Daily totals use the amount eaten and the calories available for each food. You can enter a personal target in Settings.</p>', 'Done');
   }
+});
+
+main.addEventListener('submit', event => {
+  if (event.target.id !== 'milk-form') return;
+  event.preventDefault();
+  logMilk(amount(new FormData(event.target).get('ounces')));
 });
 
 main.addEventListener('change', event => {
@@ -689,7 +759,7 @@ body.addEventListener('submit', event => {
       const value = amount(data.get('n-' + key));
       return value > 0 ? [[key, value]] : [];
     }));
-    if (save({ ...state, targets })) {
+    if (save({ ...state, targets, adjustForMilk: data.has('adjustForMilk') })) {
       closeDialog();
       notify('Targets saved.');
     } else modalError('Targets could not be saved in this browser.');
