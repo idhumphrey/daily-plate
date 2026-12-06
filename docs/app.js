@@ -7,6 +7,7 @@ const main = $('#main');
 const dialog = $('#dialog');
 const body = $('#dialog-body');
 const journalKey = 'daily-plate-v1';
+const waterAmounts = [8, 16, 32];
 const meals = ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
 const modes = [['search', 'Search'], ['drive', 'Drive-through'], ['barcode', 'Barcode'], ['manual', 'Manual']];
 const paths = {
@@ -78,7 +79,11 @@ function normalizeState(data) {
     return { ...entry, quantity: Number(entry.quantity), id: typeof entry.id === 'string' ? entry.id : uniqueId(), food };
   });
   if (new Set(entries.map(entry => entry.id)).size !== entries.length) throw new Error('The backup contains duplicate entries.');
-  return { version: 1, entries, targets: validValues(data.targets) };
+  const water = data.water === undefined ? [] : data.water;
+  if (!Array.isArray(water) || water.some(entry => !entry || !isDay(entry.date) || !waterAmounts.includes(entry.ounces))) {
+    throw new Error('The backup contains an invalid water entry.');
+  }
+  return { version: 1, entries, targets: validValues(data.targets), water };
 }
 
 function uniqueId() {
@@ -92,7 +97,7 @@ function initialState() {
   } catch {
     queueMicrotask(() => notify('Saved data could not be read.'));
   }
-  return { version: 1, entries: [], targets: {} };
+  return { version: 1, entries: [], targets: {}, water: [] };
 }
 
 let state = initialState();
@@ -183,6 +188,37 @@ function macroCards(entries) {
   }).join('')}</section>`;
 }
 
+function waterCard() {
+  const entries = state.water.filter(entry => entry.date === selectedDay);
+  const ounces = entries.reduce((sum, entry) => sum + entry.ounces, 0);
+  return `<section class="water-card" aria-labelledby="water-title">
+    <div class="section-heading"><h2 id="water-title">Water</h2><strong>${fmt(ounces)} oz</strong></div>
+    <div class="water-actions">${waterAmounts.map(amount =>
+      `<button class="secondary" data-water="${amount}" aria-label="Add ${amount} ounces of water">+${amount} oz</button>`).join('')}</div>
+    ${entries.length ? '<button class="text-button" data-undo-water>Undo last water entry</button>' : ''}
+  </section>`;
+}
+
+function logWater(ounces) {
+  if (!waterAmounts.includes(ounces)) return;
+  const water = [...state.water, { date: selectedDay, ounces }];
+  if (save({ ...state, water })) {
+    notify(`Added ${ounces} oz of water.`);
+    main.querySelector(`[data-water="${ounces}"]`)?.focus();
+  }
+}
+
+function undoWater() {
+  const index = state.water.findLastIndex(entry => entry.date === selectedDay);
+  if (index < 0) return;
+  const ounces = state.water[index].ounces;
+  const water = state.water.filter((entry, entryIndex) => entryIndex !== index);
+  if (save({ ...state, water })) {
+    notify(`Removed ${ounces} oz of water.`);
+    (main.querySelector('[data-undo-water]') ?? main.querySelector('[data-water]'))?.focus();
+  }
+}
+
 function todayScreen(entries) {
   const calories = total(entries, 'calories');
   const target = state.targets.calories;
@@ -196,6 +232,7 @@ function todayScreen(entries) {
         <button class="calorie-info" data-info aria-label="About calorie totals">${icon('info')}</button></div>
     </section>
     ${macroCards(entries)}
+    ${waterCard()}
     <section class="journal">
       <div class="section-heading"><h2>Food journal</h2><span>${entries.length} ${entries.length === 1 ? 'item' : 'items'}</span></div>
       ${meals.map((name, index) => mealSection(name, index, entries.filter(entry => entry.meal === name))).join('')}
@@ -519,8 +556,8 @@ async function importBackup(file) {
   try {
     if (file.size > 5_000_000) throw new Error('Backups must be under 5 MB.');
     const backup = normalizeState(JSON.parse(await file.text()));
-    if (state.entries.length || Object.keys(state.targets).length) {
-      if (!confirm('Replace the current journal and targets with this backup?')) return;
+    if (state.entries.length || state.water.length || Object.keys(state.targets).length) {
+      if (!confirm('Replace the current food journal, water log, and targets with this backup?')) return;
     }
     if (!save(backup)) throw new Error('The backup could not be saved in this browser.');
     closeDialog();
@@ -568,6 +605,10 @@ main.addEventListener('click', event => {
     date.setDate(date.getDate() + Number(data.shift));
     selectDay(dayKey(date));
     main.querySelector(`[data-shift="${data.shift}"]`)?.focus();
+  } else if (data.water) {
+    logWater(Number(data.water));
+  } else if ('undoWater' in data) {
+    undoWater();
   } else if (data.meal) {
     if (expanded.has(data.meal)) expanded.delete(data.meal);
     else expanded.add(data.meal);
